@@ -39,8 +39,12 @@ nix run . -- --graphics-protocol kitty /path/to/photos
 ```
 
 Without a path, `red-table` opens the current directory. It discovers JPEG, PNG,
-GIF, WebP, TIFF, and BMP files incrementally, so the first results can appear
+GIF, WebP, TIFF, BMP, and SVG files incrementally, so the first results can appear
 before a large directory has been scanned completely.
+
+red-table renders static SVG files up to 4 MiB and scales the longest edge
+down to 4,096 pixels when needed. It uses installed fonts for text and skips
+linked and embedded images inside the SVG.
 
 You can also pass an image directly:
 

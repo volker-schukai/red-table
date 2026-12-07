@@ -41,8 +41,12 @@ nix run . -- --graphics-protocol kitty /pfad/zu/bildern
 ```
 
 Ohne Pfad öffnet `red-table` das aktuelle Verzeichnis. JPEG-, PNG-, GIF-, WebP-,
-TIFF- und BMP-Dateien erscheinen inkrementell, ohne dass ein großes Verzeichnis
+TIFF-, BMP- und SVG-Dateien erscheinen inkrementell, ohne dass ein großes Verzeichnis
 zuerst vollständig gescannt werden muss.
+
+red-table rendert statische SVG-Dateien bis 4 MiB und verkleinert bei Bedarf
+die längste Kante auf 4.096 Pixel. Für Text verwendet es installierte
+Schriften. Verlinkte und eingebettete Bilder innerhalb der SVG überspringt es.
 
 Auch ein Bild lässt sich direkt übergeben:
 

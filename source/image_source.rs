@@ -1,15 +1,26 @@
 use std::{
     cell::RefCell,
+    fs::File,
+    io::Read,
     path::Path,
-    sync::{Condvar, Mutex, PoisonError},
+    sync::{Arc, Condvar, LazyLock, Mutex, PoisonError},
 };
 
 use fast_image_resize::{FilterType as FastFilter, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageDecoder, Limits, imageops::FilterType, metadata::Orientation};
+use resvg::{tiny_skia, usvg};
 
 pub(crate) const MAX_DECODED_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 /// Process-wide bound on concurrently reserved decode memory.
 const DECODE_BUDGET_BYTES: u64 = 2 * MAX_DECODED_SOURCE_BYTES;
+const MAX_SVG_INPUT_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SVG_EDGE: f32 = 4096.0;
+
+static SVG_FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_system_fonts();
+    Arc::new(fonts)
+});
 
 static DECODE_BUDGET: DecodeBudget = DecodeBudget {
     used: Mutex::new(0),
@@ -87,6 +98,13 @@ pub(crate) fn with_decode_scope<T>(work: impl FnOnce() -> T) -> T {
 const PREPASS_RATIO: u32 = 2;
 
 pub(crate) fn decode_oriented(path: &Path) -> Result<DynamicImage, String> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+    {
+        return decode_svg(path);
+    }
+
     let mut reader = image::ImageReader::open(path)
         .and_then(image::ImageReader::with_guessed_format)
         .map_err(|error| error.to_string())?;
@@ -101,13 +119,83 @@ pub(crate) fn decode_oriented(path: &Path) -> Result<DynamicImage, String> {
         ));
     }
     let orientation = decoder.orientation().map_err(|error| error.to_string())?;
+    with_source_reservation(
+        reservation_bytes(decoder.total_bytes(), orientation),
+        || {
+            let mut image =
+                DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
+            image.apply_orientation(orientation);
+            Ok(image)
+        },
+    )
+}
+
+fn decode_svg(path: &Path) -> Result<DynamicImage, String> {
+    let mut data = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_SVG_INPUT_BYTES + 1).read_to_end(&mut data))
+        .map_err(|error| error.to_string())?;
+    if data.len() as u64 > MAX_SVG_INPUT_BYTES {
+        return Err("SVG exceeds the 4 MiB input limit".into());
+    }
+    let svg = std::str::from_utf8(&data).map_err(|error| format!("invalid SVG: {error}"))?;
+    let mut options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    let empty_fonts = Arc::clone(&options.fontdb);
+    let select_font = usvg::FontResolver::default_font_selector();
+    options.font_resolver.select_font = Box::new(move |font, fonts| {
+        // Avoid scanning system fonts for SVGs that contain only shapes and paths.
+        if Arc::ptr_eq(fonts, &empty_fonts) {
+            *fonts = Arc::clone(&SVG_FONTS);
+        }
+        select_font(font, fonts)
+    });
+    let tree =
+        usvg::Tree::from_str(svg, &options).map_err(|error| format!("invalid SVG: {error}"))?;
+    let size = tree.size();
+    let scale = (MAX_SVG_EDGE / size.width().max(size.height())).min(1.0);
+    let width = (size.width() * scale).ceil().clamp(1.0, MAX_SVG_EDGE) as u32;
+    let height = (size.height() * scale).ceil().clamp(1.0, MAX_SVG_EDGE) as u32;
+    with_source_reservation(u64::from(width) * u64::from(height) * 4, || {
+        let mut pixmap = tiny_skia::Pixmap::new(width, height)
+            .ok_or_else(|| "could not allocate SVG raster".to_owned())?;
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        let mut pixels = pixmap.take();
+        // The shared image pipeline expects straight alpha.
+        let (rgba_pixels, _) = pixels.as_chunks_mut::<4>();
+        for pixel in rgba_pixels {
+            let alpha = u16::from(pixel[3]);
+            if alpha > 0 && alpha < 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha) as u8;
+                }
+            }
+        }
+        image::RgbaImage::from_raw(width, height, pixels)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(|| "invalid SVG raster dimensions".to_owned())
+    })
+}
+
+fn with_source_reservation(
+    bytes: u64,
+    decode: impl FnOnce() -> Result<DynamicImage, String>,
+) -> Result<DynamicImage, String> {
     // A retry within one request no longer needs its earlier source, and
     // holding it while waiting could deadlock against this request itself.
     let earlier = SCOPED_RESERVATIONS.with(|held| held.borrow_mut().as_mut().map(std::mem::take));
     drop(earlier);
-    let reservation = reserve(reservation_bytes(decoder.total_bytes(), orientation));
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
-    image.apply_orientation(orientation);
+    let reservation = reserve(bytes);
+    let image = decode()?;
     SCOPED_RESERVATIONS.with(|held| {
         if let Some(held) = held.borrow_mut().as_mut() {
             held.push(reservation);
@@ -265,6 +353,48 @@ mod tests {
     use image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, codecs::png::PngEncoder};
 
     use super::*;
+
+    #[test]
+    fn svg_decoder_preserves_alpha_and_caps_source_dimensions() {
+        let path = std::env::temp_dir().join(format!(
+            "red-table-svg-{}-{}.SVG",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8192" height="512" viewBox="0 0 16 1">
+                <rect width="8" height="1" fill="red" opacity="0.5"/>
+            </svg>"#,
+        )
+        .unwrap();
+        let image = decode_oriented(&path).unwrap().into_rgba8();
+        assert_eq!(image.dimensions(), (4096, 256));
+        assert_eq!(image.get_pixel(1024, 128).0, [255, 0, 0, 128]);
+        assert_eq!(image.get_pixel(3072, 128).0, [0, 0, 0, 0]);
+
+        std::fs::write(&path, "<svg>").unwrap();
+        assert!(
+            decode_oriented(&path)
+                .unwrap_err()
+                .starts_with("invalid SVG:")
+        );
+
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_SVG_INPUT_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            decode_oriented(&path).unwrap_err(),
+            "SVG exceeds the 4 MiB input limit"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn rotating_orientations_reserve_the_second_buffer() {

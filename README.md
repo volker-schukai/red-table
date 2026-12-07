@@ -190,7 +190,7 @@ See the [plugin README](red-table.yazi/README.md) for `ya pkg`, local checkout,
 Home Manager, and executable configuration instructions. The flake exposes the
 plugin separately as `packages.yazi-plugin`.
 
-JPEG, PNG, GIF, WebP, TIFF, and BMP files are discovered recursively. Startup
+JPEG, PNG, GIF, WebP, TIFF, BMP, and SVG files are discovered recursively. Startup
 sizes between `12x6` and `120x60` terminal cells are accepted.
 
 Quality levels trade preparation latency for edge definition: `1` is the

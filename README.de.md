@@ -197,7 +197,7 @@ Die [Plugin-Anleitung](red-table.yazi/README.md) beschreibt Installation mit
 Flake stellt das Plugin zusätzlich separat als `packages.yazi-plugin` bereit.
 
 Erlaubt sind Startgrößen zwischen `12x6` und `120x60` Terminalzellen. JPEG-,
-PNG-, GIF-, WebP-, TIFF- und BMP-Dateien werden rekursiv gefunden. Das
+PNG-, GIF-, WebP-, TIFF-, BMP- und SVG-Dateien werden rekursiv gefunden. Das
 Decoding läuft nur für den sichtbaren Bereich und eine Prefetch-Zeile in
 begrenzten Hintergrund-Workern. Im Leerlauf zeichnet die Oberfläche nicht
 fortlaufend neu.

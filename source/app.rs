@@ -503,7 +503,7 @@ pub(crate) fn is_supported_image(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "jpg" | "jpeg" | "png" | "gif" | "webp" | "tif" | "tiff" | "bmp"
+                "jpg" | "jpeg" | "png" | "gif" | "webp" | "tif" | "tiff" | "bmp" | "svg"
             )
         })
 }
@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn recognizes_supported_extensions_case_insensitively() {
         for name in [
-            "a.jpg", "a.JPEG", "a.png", "a.gif", "a.webp", "a.tiff", "a.bmp",
+            "a.jpg", "a.JPEG", "a.png", "a.gif", "a.webp", "a.tiff", "a.bmp", "a.svg", "a.SvG",
         ] {
             assert!(is_supported_image(Path::new(name)), "{name}");
         }

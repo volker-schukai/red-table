@@ -109,7 +109,7 @@ impl StartupTarget {
         if !resolved.is_file() || !is_supported_image(&resolved) {
             return Err(Diagnostic::new(
                 format!("not a supported image or directory: {}", resolved.display()),
-                "Pass a directory or a JPEG, PNG, GIF, WebP, TIFF, or BMP image.",
+                "Pass a directory or a JPEG, PNG, GIF, WebP, TIFF, BMP, or SVG image.",
             )
             .into());
         }
@@ -1340,12 +1340,22 @@ mod tests {
 
     #[test]
     fn image_startup_keeps_focus_when_the_parent_scan_finishes_and_escape_returns_to_grid() {
+        use crate::thumbnails::ThumbnailDisplay;
+        use ratatui::{layout::Size, style::Color};
+
         let (old_browser, root) = browser_with_images();
         drop(old_browser);
-        for name in ["1-one.png", "2-two.png", "3-three.png"] {
+        for name in ["1-one.png", "3-three.png"] {
             fs::write(root.join(name), b"decode stays asynchronous").unwrap();
         }
-        let image = root.join("2-two.png");
+        let image = root.join("2-two.SVG");
+        fs::write(
+            &image,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+                <rect width="8" height="8" fill="red"/>
+            </svg>"#,
+        )
+        .unwrap();
         let target = StartupTarget::resolve(&image).unwrap();
         assert_eq!(target.root, root.canonicalize().unwrap());
         let mut browser = Browser::new(
@@ -1366,25 +1376,61 @@ mod tests {
         // Capture the real scanner's complete batch with a bounded timeout,
         // then replay it deterministically through the normal background drain.
         let (sender, receiver) = mpsc::sync_channel(8);
+        let mut scanned_svg = false;
         loop {
             let event = browser
                 .scanner
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
+            if let ScanEvent::Found(entries) = &event {
+                scanned_svg |= entries.iter().any(|(found, _)| found == &path);
+            }
             let done = matches!(event, ScanEvent::Done);
             sender.send(event).unwrap();
             if done {
                 break;
             }
         }
+        assert!(scanned_svg);
         browser.scanner = receiver;
         browser.drain_background_work();
         assert!(browser.app.scan_done);
         assert_eq!(browser.app.entries.len(), 3);
         assert_eq!(browser.app.selected_entry().unwrap().path.as_ref(), path);
+        browser.inspection_size = Size::new(8, 4);
+        wait_for_browser(&mut browser, |browser| {
+            match browser.inspection.display(browser.inspection_key.unwrap()) {
+                InspectionDisplay::Loading => false,
+                InspectionDisplay::Ready(prepared) => {
+                    assert_eq!(prepared_color(prepared), Color::Rgb(255, 0, 0));
+                    true
+                }
+                InspectionDisplay::Error(error) => panic!("SVG inspection failed: {error}"),
+            }
+        });
         browser.handle_inspect_action(Some(Action::CloseInspect));
         assert!(matches!(browser.view, BrowserView::Grid));
         assert_eq!(browser.app.selected_entry().unwrap().path.as_ref(), path);
+        browser.grid.columns = 2;
+        browser.grid.rows = 1;
+        browser.grid.image_size = Size::new(8, 4);
+        let entry = browser.app.selected_entry().unwrap();
+        let key = ThumbnailKey {
+            entry_id: entry.id,
+            revision: entry.revision,
+            size: browser.grid.image_size,
+            quality: browser.thumbnail_quality,
+        };
+        wait_for_browser(&mut browser, |browser| {
+            match browser.thumbnails.display(key) {
+                ThumbnailDisplay::Ready(prepared) => {
+                    assert_eq!(prepared_color(prepared), Color::Rgb(255, 0, 0));
+                    true
+                }
+                ThumbnailDisplay::Error(error) => panic!("SVG thumbnail failed: {error}"),
+                _ => false,
+            }
+        });
         browser.handle_normal_action(Some(Action::MoveRight));
         assert_ne!(browser.app.selected_entry().unwrap().path.as_ref(), path);
         fs::remove_dir_all(root).unwrap();

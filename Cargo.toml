@@ -1,6 +1,6 @@
 [package]
 name = "red-table"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2024"
 description = "A fast, keyboard-driven terminal image browser"
 license = "MIT"
@@ -65,6 +65,7 @@ ignore = "0.4.23"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp"] }
 md5 = "0.8.0"
 png = "=0.18.1"
+resvg = { version = "=0.50.0", default-features = false, features = ["text", "system-fonts"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 ratatui-image = { version = "11.0.6", default-features = false, features = ["crossterm"] }
 serde = { version = "=1.0.229", features = ["derive"] }
