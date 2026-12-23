@@ -80,8 +80,23 @@ Fehlt sie vorübergehend oder ist sie nicht lesbar, bleibt die zuletzt bekannte
 Version erhalten und red-table prüft erneut. Während des Speicherns kann kurz
 ein Decode-Fehler erscheinen; eine weitere Dateiänderung löst einen neuen
 Ladeversuch aus. Die Erkennung nutzt Dateigröße und Änderungszeit. Bleiben beide
-gleich, wird die Änderung nicht erkannt. Neue Dateien werden nur beim ersten
-Scan gefunden.
+gleich, wird die Änderung nicht erkannt.
+
+## Neue und gelöschte Bilder
+
+Wenn du ein Verzeichnis öffnest, erscheinen neue Bilder darin und in seinen
+Unterverzeichnissen automatisch. Gelöschte Bilder verschwinden nach etwa zwei
+Sekunden. Neue Bilder werden am Ende angefügt oder bei aktiver Pfadsortierung
+passend einsortiert. Ein Bild, das du gerade in der Großansicht oder im
+Vergleich betrachtest, bleibt bis zur Rückkehr ins Raster erhalten. Eine
+umbenannte Datei gilt als neues Bild und verliert ihre Markierung.
+
+Auf lokalen Linux-Dateisystemen meldet der Kernel Änderungen über inotify, meist
+innerhalb einer Sekunde. Netzwerk- und FUSE-Dateisysteme, Verzeichnisse jenseits
+der Überwachungsgrenze und andere Betriebssysteme werden stattdessen alle 2 bis
+60 Sekunden neu eingelesen. Je länger ein Durchlauf dauert, desto länger ist die
+Pause. Ist das geöffnete Verzeichnis selbst nicht erreichbar, bleiben seine
+Einträge erhalten. Explizite Dateilisten werden nicht erweitert.
 
 ## Konfiguration
 

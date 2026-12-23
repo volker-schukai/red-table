@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::Read,
     path::Path,
-    sync::{Arc, Condvar, LazyLock, Mutex, PoisonError},
+    sync::{Condvar, LazyLock, Mutex, PoisonError},
 };
 
 use fast_image_resize::{FilterType as FastFilter, ResizeAlg, ResizeOptions, Resizer};
@@ -16,11 +16,8 @@ const DECODE_BUDGET_BYTES: u64 = 2 * MAX_DECODED_SOURCE_BYTES;
 const MAX_SVG_INPUT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SVG_EDGE: f32 = 4096.0;
 
-static SVG_FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
-    let mut fonts = usvg::fontdb::Database::new();
-    fonts.load_system_fonts();
-    Arc::new(fonts)
-});
+/// Shared by all SVGs. It scans the system fonts only when text first needs one.
+static SVG_FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
 
 static DECODE_BUDGET: DecodeBudget = DecodeBudget {
     used: Mutex::new(0),
@@ -139,24 +136,16 @@ fn decode_svg(path: &Path) -> Result<DynamicImage, String> {
         return Err("SVG exceeds the 4 MiB input limit".into());
     }
     let svg = std::str::from_utf8(&data).map_err(|error| format!("invalid SVG: {error}"))?;
-    let mut options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
+    let resolvers = usvg::Resolvers {
+        // SVGs must not load embedded images or read other files.
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        ..usvg::Options::default()
+        font: &*SVG_FONTS,
     };
-    let empty_fonts = Arc::clone(&options.fontdb);
-    let select_font = usvg::FontResolver::default_font_selector();
-    options.font_resolver.select_font = Box::new(move |font, fonts| {
-        // Avoid scanning system fonts for SVGs that contain only shapes and paths.
-        if Arc::ptr_eq(fonts, &empty_fonts) {
-            *fonts = Arc::clone(&SVG_FONTS);
-        }
-        select_font(font, fonts)
-    });
-    let tree =
-        usvg::Tree::from_str(svg, &options).map_err(|error| format!("invalid SVG: {error}"))?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers)
+        .map_err(|error| format!("invalid SVG: {error}"))?;
     let size = tree.size();
     let scale = (MAX_SVG_EDGE / size.width().max(size.height())).min(1.0);
     let width = (size.width() * scale).ceil().clamp(1.0, MAX_SVG_EDGE) as u32;
@@ -394,6 +383,43 @@ mod tests {
             "SVG exceeds the 4 MiB input limit"
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn svg_decoder_ignores_embedded_and_external_images() {
+        let base = std::env::temp_dir().join(format!(
+            "red-table-svg-images-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let inner = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        let external = base.join("external.svg");
+        std::fs::write(&external, inner).unwrap();
+        let external = external.display().to_string();
+        let embedded = format!(
+            "data:image/svg+xml,{}",
+            inner
+                .replace('<', "%3C")
+                .replace('>', "%3E")
+                .replace('"', "%22")
+        );
+        let path = base.join("outer.svg");
+        for href in [external, embedded] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image href="{href}" width="8" height="8"/></svg>"#
+                ),
+            )
+            .unwrap();
+            let image = decode_oriented(&path).unwrap().into_rgba8();
+            assert!(image.pixels().all(|pixel| pixel.0 == [0; 4]));
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

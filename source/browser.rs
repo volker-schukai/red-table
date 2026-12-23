@@ -1,7 +1,8 @@
 use std::{
+    collections::HashSet,
     io,
-    path::PathBuf,
-    sync::mpsc,
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ use crate::{
     graphics,
     inspection::{DecodedSources, Inspection, InspectionDisplay, InspectionKey, ViewState, Zoom},
     kitty::KittySession,
+    monitor::{CollectionChange, CollectionMonitor},
     refresh::{RevisionCheck, RevisionMonitor},
     scan::{self, ScanEvent},
     settings::{BackgroundMode, DEFAULT_THUMBNAIL_SIZE, ThumbnailQuality, ThumbnailSize},
@@ -146,6 +148,12 @@ fn close(
 struct Browser {
     app: App,
     scanner: mpsc::Receiver<ScanEvent>,
+    /// Directory collections are monitored once their scan is done; explicit
+    /// file lists are not.
+    monitor_collection: bool,
+    monitor: Option<CollectionMonitor>,
+    /// Deleted paths whose entries stay until the grid is shown.
+    deleted: HashSet<Arc<Path>>,
     revisions: RevisionMonitor,
     next_revision_check: Instant,
     thumbnails: Thumbnails,
@@ -268,6 +276,9 @@ impl Browser {
         let comparison_inspection =
             Inspection::with_session(picker.clone(), decoded_sources, kitty_session.clone());
         Self {
+            monitor_collection: input_paths.is_none(),
+            monitor: None,
+            deleted: HashSet::new(),
             scanner: match input_paths {
                 Some(paths) => scan::start_paths(root.clone(), paths),
                 None => scan::start(root.clone()),
@@ -535,7 +546,15 @@ impl Browser {
             self.app.scan_done = drained.done;
             changed |= drained.found > 0 || drained.errors > 0 || drained.done;
             changed |= self.app.integrate_pending();
+            if drained.done && self.monitor_collection {
+                let known = self.app.entries.iter().map(|entry| entry.path.clone());
+                self.monitor = Some(CollectionMonitor::start(
+                    self.app.root.clone(),
+                    known.collect(),
+                ));
+            }
         }
+        changed |= self.drain_collection_changes();
         for change in self.revisions.drain() {
             changed |= self
                 .app
@@ -546,6 +565,33 @@ impl Browser {
         let inspection_changed = self.inspection.drain();
         let comparison_changed = self.comparison_inspection.drain();
         changed || completed > 0 || inspection_changed || comparison_changed
+    }
+
+    /// Applies collection changes within the scan budget of one frame.
+    fn drain_collection_changes(&mut self) -> bool {
+        let started = Instant::now();
+        let mut changed = false;
+        while let Some(change) = self.monitor.as_ref().and_then(CollectionMonitor::try_next) {
+            match change {
+                CollectionChange::Added(batch) => {
+                    for (path, revision) in batch {
+                        self.deleted.remove(path.as_path());
+                        self.app.add_path(path, revision);
+                    }
+                    changed = true;
+                }
+                CollectionChange::Removed(paths) => self.deleted.extend(paths),
+            }
+            if started.elapsed() >= SCAN_DRAIN_BUDGET {
+                break;
+            }
+        }
+        changed |= self.app.integrate_pending();
+        // Do not pull an open image away from under the user.
+        if !self.deleted.is_empty() && matches!(self.view, BrowserView::Grid) {
+            changed |= self.app.remove_paths(self.deleted.drain());
+        }
+        changed
     }
 
     fn revision_checks(&self) -> Vec<RevisionCheck> {
@@ -1234,6 +1280,29 @@ mod tests {
     }
 
     #[test]
+    fn created_and_deleted_files_update_the_collection_after_the_scan() {
+        let (mut browser, root) = browser_with_images();
+        for name in ["1-one.png", "2-two.png", "3-three.png"] {
+            fs::write(root.join(name), b"image").unwrap();
+        }
+        wait_for_browser(&mut browser, |browser| browser.app.scan_done);
+        fs::write(root.join("4-four.png"), b"image").unwrap();
+        wait_for_browser(&mut browser, |browser| browser.app.filtered.len() == 4);
+
+        // An open image stays until the grid is shown again.
+        browser.handle_normal_action(Some(Action::OpenInspect));
+        let open = browser.app.selected_entry().unwrap().id;
+        fs::remove_file(root.join("1-one.png")).unwrap();
+        wait_for_browser(&mut browser, |browser| !browser.deleted.is_empty());
+        assert_eq!(browser.app.selected_entry().unwrap().id, open);
+        browser.handle_inspect_action(Some(Action::CloseInspect));
+        browser.drain_background_work();
+        assert_eq!(browser.app.filtered.len(), 3);
+        assert_eq!(browser.app.selected_entry().unwrap().label, "2-two.png");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn external_edits_reload_grid_inspection_and_both_comparison_panes() {
         use crate::thumbnails::ThumbnailDisplay;
         use image::{Rgb, RgbImage};
@@ -1393,8 +1462,8 @@ mod tests {
         }
         assert!(scanned_svg);
         browser.scanner = receiver;
-        browser.drain_background_work();
-        assert!(browser.app.scan_done);
+        // One drain may stop at its time budget before it reaches the end.
+        wait_for_browser(&mut browser, |browser| browser.app.scan_done);
         assert_eq!(browser.app.entries.len(), 3);
         assert_eq!(browser.app.selected_entry().unwrap().path.as_ref(), path);
         browser.inspection_size = Size::new(8, 4);
@@ -1485,8 +1554,8 @@ mod tests {
             )]))
             .unwrap();
         sender.send(ScanEvent::Done).unwrap();
-        assert!(browser.drain_background_work());
-        assert!(browser.app.scan_done);
+        // One drain may stop at its time budget before it reaches the end.
+        wait_for_browser(&mut browser, |browser| browser.app.scan_done);
         assert!(browser.app.filtered.starts_with(&original));
         let sort_key = Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
         assert!(browser.handle_event(sort_key.clone()));

@@ -9,6 +9,7 @@ mod graphics;
 mod image_source;
 mod inspection;
 mod kitty;
+mod monitor;
 mod path_io;
 mod persistent_cache;
 mod refresh;

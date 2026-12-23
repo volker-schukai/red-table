@@ -74,7 +74,21 @@ Overwrites and atomic file replacements are supported. Temporarily missing or
 unreadable files keep their last known revision and are checked again. A partial
 save can briefly show a decode error; a subsequent file change triggers a retry.
 Detection uses file size and modification time, so edits preserving both are
-not detected. New files are discovered only during the initial scan.
+not detected.
+
+## New and deleted images
+
+When you browse a directory, images created anywhere below it appear
+automatically, and deleted images disappear after about two seconds. New images
+are appended in discovery order, or placed by path when path sorting is active.
+An image you are inspecting or comparing stays until you return to the grid.
+Renaming a file creates a new entry, so its mark is lost.
+
+On local Linux filesystems, the kernel (inotify) reports changes, usually within
+a second. Network and FUSE filesystems, directories beyond the watch limit, and
+other operating systems are listed again every 2 to 60 seconds instead; the
+longer a pass takes, the longer the pause. If the browsed directory itself
+becomes unavailable, its entries are kept. Explicit file lists are not extended.
 
 ## Configuration
 

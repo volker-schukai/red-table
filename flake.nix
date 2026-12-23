@@ -26,8 +26,14 @@
           cargoLock.lockFile = ./Cargo.lock;
           nativeCheckInputs = with pkgs; [bashInteractive coreutils expect fish zsh];
 
+          # The licenses of statically linked crates require their notices.
+          postInstall = ''
+            install -Dm644 -t "$out/share/doc/red-table" LICENSE THIRD-PARTY-LICENSES.md
+          '';
+
           meta = {
             description = "Fast, keyboard-driven terminal image browser";
+            license = pkgs.lib.licenses.mit;
             mainProgram = "red-table";
             platforms = supportedSystems;
           };
@@ -82,7 +88,9 @@
             alejandra
             bashInteractive
             cargo
+            cargo-about
             cargo-audit
+            cargo-cyclonedx
             cargo-deny
             cargo-nextest
             clippy
@@ -105,6 +113,7 @@
             pkg-config
             lua5_4
             imagemagick
+            jq
             kitty
             rust-analyzer
             rustc

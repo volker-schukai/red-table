@@ -237,3 +237,10 @@ Fehlerkacheln mit ihrem Grund.
 Der RAM-Rendercache ist gleichzeitig auf 256 Einträge und 128 MiB angerechnete
 Protokolldaten begrenzt. Die technische Statusanzeige nennt ihn als
 `M<Einträge>/<MiB>`.
+
+## Lizenz
+
+`red-table` steht unter der MIT-Lizenz. `THIRD-PARTY-LICENSES.md` enthält die
+Lizenzen aller verwendeten Rust-Bibliotheken. Releases liefern außerdem
+`sbom.cdx.json` mit: eine Software-Stückliste (SBOM) im CycloneDX-Format, die
+jede Bibliothek mit Version, Lizenz und Prüfsumme aufführt.

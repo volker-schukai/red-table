@@ -2,7 +2,7 @@
 use std::time::SystemTime;
 use std::{
     collections::HashSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -116,19 +116,25 @@ impl Drop for Batcher {
     }
 }
 
+/// Walk rules shared by the initial scan and later directory listings.
+pub(crate) fn walker(root: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .follow_links(false);
+    builder
+}
+
 pub(crate) fn start(root: PathBuf) -> mpsc::Receiver<ScanEvent> {
     let (sender, receiver) = mpsc::sync_channel(CHANNEL_BATCHES);
 
     thread::Builder::new()
         .name("red-table-scanner".into())
         .spawn(move || {
-            let walker = WalkBuilder::new(root)
-                .hidden(false)
-                .git_ignore(false)
-                .git_global(false)
-                .git_exclude(false)
-                .follow_links(false)
-                .build_parallel();
+            let walker = walker(&root).build_parallel();
 
             walker.run(|| {
                 let mut batcher = Batcher::new(sender.clone());
@@ -197,7 +203,7 @@ pub(crate) fn start_paths(root: PathBuf, paths: Vec<PathBuf>) -> mpsc::Receiver<
     receiver
 }
 
-pub(crate) fn revision_for(path: &std::path::Path) -> Result<SourceRevision, ()> {
+pub(crate) fn revision_for(path: &Path) -> Result<SourceRevision, ()> {
     let metadata = path.metadata().map_err(|_| ())?;
     let modified = metadata.modified().map_err(|_| ())?;
     let modified_nanoseconds = match modified.duration_since(UNIX_EPOCH) {

@@ -146,6 +146,43 @@ impl App {
         true
     }
 
+    /// Removes entries with their marks in linear time. A removed focus moves
+    /// to the entry that takes its place.
+    pub(crate) fn remove_paths(&mut self, paths: impl IntoIterator<Item = Arc<Path>>) -> bool {
+        self.integrate_pending();
+        let removed = paths
+            .into_iter()
+            .filter_map(|path| self.path_ids.remove(&path))
+            .collect::<HashSet<_>>();
+        if removed.is_empty() {
+            return false;
+        }
+        let selected_id = self
+            .filtered
+            .get(self.selected)
+            .copied()
+            .filter(|id| !removed.contains(id));
+        let position = self.filtered[..self.selected.min(self.filtered.len())]
+            .iter()
+            .filter(|id| !removed.contains(id))
+            .count();
+
+        self.entries.retain(|entry| !removed.contains(&entry.id));
+        self.entry_positions = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.id, position))
+            .collect();
+        self.sorted.retain(|id| !removed.contains(id));
+        self.filtered.retain(|id| !removed.contains(id));
+        self.marked.retain(|id| !removed.contains(id));
+        self.mark_order.retain(|id| !removed.contains(id));
+        self.mark_anchor = self.mark_anchor.filter(|id| !removed.contains(id));
+        self.restore_selection(selected_id, position);
+        true
+    }
+
     /// Merges entries added since the last call into the display order and the
     /// visible filter in linear time, preserving focus identity.
     pub(crate) fn integrate_pending(&mut self) -> bool {
@@ -642,6 +679,49 @@ mod tests {
         assert!(!app.integrate_pending());
         assert_eq!(app.entry(id).unwrap().revision, changed);
         assert_eq!(app.entries.len(), 2);
+    }
+
+    #[test]
+    fn removal_drops_marks_and_moves_a_removed_focus_to_its_successor() {
+        for order in [EntryOrder::Arrival, EntryOrder::Path] {
+            let mut app = App::with_order("/photos".into(), order);
+            for index in 0..6 {
+                app.add_path(
+                    format!("/photos/{index}.png").into(),
+                    SourceRevision::default(),
+                );
+            }
+            app.integrate_pending();
+            let remove = |app: &mut App, names: &[&str]| {
+                app.remove_paths(
+                    names
+                        .iter()
+                        .map(|name| Arc::from(Path::new(&format!("/photos/{name}.png")))),
+                )
+            };
+            let focus = |app: &App| app.selected_entry().unwrap().label.clone();
+            app.selected = 1;
+            app.toggle_mark();
+            app.selected = 3;
+            app.toggle_mark();
+
+            assert!(!remove(&mut app, &["unknown"]));
+            assert!(remove(&mut app, &["0", "1"]));
+            assert_eq!(focus(&app), "3.png");
+            assert_eq!(app.marked_paths(), [PathBuf::from("/photos/3.png")]);
+            assert!(remove(&mut app, &["2", "3"]));
+            assert_eq!(focus(&app), "4.png");
+            assert_eq!(app.marked_count(), 0);
+
+            // A returning path is a new entry and stays reachable.
+            let id = app.add_path("/photos/3.png".into(), SourceRevision::default());
+            app.integrate_pending();
+            assert_eq!(app.entry(id).unwrap().label, "3.png");
+            assert!(app.filtered_position(id).is_some());
+            assert!(remove(&mut app, &["3", "4", "5"]));
+            assert!(app.selected_entry().is_none());
+            assert_eq!(app.selected, 0);
+        }
     }
 
     #[test]

@@ -86,6 +86,9 @@ tasks:
       - test -f Cargo.toml
       - test -f Cargo.lock
       - test -f LICENSE
+      - test -f THIRD-PARTY-LICENSES.md
+      - test -f sbom.cdx.json
+      - test "$(jq -r .metadata.component.version sbom.cdx.json)" = "$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
       - test -f README.md
       - test -f README.de.md
       - grep -Fq '[Watch the 19-second terminal demo on YouTube](https://youtu.be/rcg16ZPUYgA)' README.md

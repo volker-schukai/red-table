@@ -252,3 +252,7 @@ Build the local documentation site with `task docs-build`, or serve it with
 
 `red-table` is licensed under MIT. The crate is marked `publish = false`; binary
 distribution does not publish its source through crates.io.
+
+`THIRD-PARTY-LICENSES.md` contains the licenses of all Rust libraries used.
+Releases also include `sbom.cdx.json`, a software bill of materials in CycloneDX
+format that lists each library with its version, license, and checksum.
